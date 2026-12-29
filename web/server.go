@@ -10,6 +10,8 @@ package web
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -41,20 +43,22 @@ func Serve(timeout time.Duration, handler http.Handler) {
 	<-guard.Cancel()
 	log.Info("Shutdown Server ...")
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	err := srv.Shutdown(ctx)
-	cancel() // run before any Fatal exit below
-	if err != nil {
-		log.Fatal("Server Shutdown:", err)
+	if err := shutdownServer(srv, timeout); err != nil {
+		log.Fatalf("Server Shutdown: %v", err)
 	}
-	// catching ctx.Done(). timeout of 5 seconds.
-	select {
-	case <-ctx.Done():
-		log.Error("timeout of %s.", timeout)
-	default:
-		log.Info("work done.")
-	}
+	log.Info("work done.")
 	log.Info("Server exiting")
+}
+
+func shutdownServer(srv *http.Server, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	err := srv.Shutdown(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("timeout of %s: %w", timeout, err)
+	}
+	return err
 }
 
 // f is the process-wide forest. All access goes through forestMu (or the

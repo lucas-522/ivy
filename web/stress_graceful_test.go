@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -92,7 +93,7 @@ func TestStressGracefulShutdownDrainsInflight(t *testing.T) {
 
 	// Drain exactly like Serve does, then let the blocked work proceed.
 	shutdownDone := make(chan error, 1)
-	go func() { shutdownDone <- ts.Config.Shutdown(context.Background()) }()
+	go func() { shutdownDone <- shutdownServer(ts.Config, 5*time.Second) }()
 	close(release)
 	wg.Wait()
 
@@ -118,5 +119,31 @@ func TestStressGracefulShutdownDrainsInflight(t *testing.T) {
 		if want := `"drained":"` + res.tag + `"`; !strings.Contains(res.body, want) {
 			t.Errorf("request %s: drained body mismatch: want %s in %s", res.tag, want, res.body)
 		}
+	}
+}
+
+func TestShutdownServerDeadline(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-release
+	}))
+	defer ts.Close()
+	defer close(release)
+
+	go func() {
+		if resp, err := ts.Client().Get(ts.URL); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not reach the handler")
+	}
+
+	err := shutdownServer(ts.Config, time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "1ms") {
+		t.Fatalf("expected the shutdown deadline and its duration, got %v", err)
 	}
 }
